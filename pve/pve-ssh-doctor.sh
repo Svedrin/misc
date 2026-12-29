@@ -70,7 +70,11 @@ summary() {
 ask() {
   (( YES )) && return 0
   local a
-  read -r -p "          → $1 [j/N] " a </dev/tty 2>/dev/null || return 1
+  # Prompt und Eingabe über /dev/tty, damit sie auch bei umgeleitetem stdout/stderr sichtbar sind
+  { exec 3<>/dev/tty; } 2>/dev/null || return 1
+  printf '          → %s [j/N] ' "$1" >&3
+  read -r a <&3 || { exec 3>&-; return 1; }
+  exec 3>&-
   [[ $a =~ ^[jJyY]$ ]]
 }
 
