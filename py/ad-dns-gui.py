@@ -6,6 +6,9 @@ Zones on the left, records on the right. New records go into the empty row at
 the bottom. Nothing is written until you hit Save (Ctrl+S); until then, changed
 rows are bold and rows marked for deletion (Del) are struck through.
 
+The search fields filter zones by name, and records (Ctrl+F) by name, type and
+data. Unsaved rows always stay visible.
+
 Usage:
     ./ad-dns-gui.py                      # Kerberos ticket (kinit), DC via DNS
     ./ad-dns-gui.py -s dc1.example.com   # use a specific DC
@@ -31,7 +34,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
     QDialogButtonBox, QFormLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
     QMainWindow, QMessageBox, QSplitter, QStyledItemDelegate, QTableWidget,
-    QTableWidgetItem,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from samba import NTSTATUSError, WERRORError, werror
@@ -403,6 +406,7 @@ class RecordTable(QTableWidget):
 
     def __init__(self):
         super().__init__(0, 3)
+        self.search = ""
         self.setHorizontalHeaderLabels(["Name", "Type", "Data"])
         self.horizontalHeader().setSectionResizeMode(self.DATA, QHeaderView.Stretch)
         self.setColumnWidth(self.NAME, 260)
@@ -429,7 +433,17 @@ class RecordTable(QTableWidget):
             for row, (name, rec) in enumerate(records):
                 self.set_original(row, name, rec)
             self._append_empty()
+        self.set_search(self.search)
         self.scrollToTop()
+
+    def set_search(self, text):
+        """Only show matching rows, unsaved ones and the empty row."""
+        self.search = text.strip().lower()
+        for row in range(self.rowCount()):
+            self.setRowHidden(row, not (
+                row == self.rowCount() - 1
+                or any(self.search in t.lower() for t in self.texts(row))
+                or self.is_deleted(row) or self.is_changed(row)))
 
     def clear_records(self):
         with self._quiet():
@@ -509,7 +523,9 @@ class RecordTable(QTableWidget):
 
     def toggle_delete(self):
         """(Un)mark the selected records for deletion, drop unsaved new ones."""
-        rows = sorted({i.row() for i in self.selectedIndexes()}, reverse=True)
+        # Rows stay selected when the search hides them, leave those alone
+        rows = sorted({i.row() for i in self.selectedIndexes()
+                       if not self.isRowHidden(i.row())}, reverse=True)
         with self._quiet():
             for row in rows:
                 if row == self.rowCount() - 1 or self.item(row, self.TYPE).text() == "SOA":
@@ -552,8 +568,15 @@ class MainWindow(QMainWindow):
         self.table = RecordTable()
         splitter = QSplitter()
         splitter.setChildrenCollapsible(False)
-        splitter.addWidget(self.zones)
-        splitter.addWidget(self.table)
+        self.zone_search = self._add_with_search(
+            splitter, self.zones, "Search zones", self.filter_zones)
+        self.record_search = self._add_with_search(
+            splitter, self.table, "Search records (Ctrl+F)", self.table.set_search)
+        find = QAction("Find", self)
+        find.setShortcut(QKeySequence.Find)
+        find.triggered.connect(self.record_search.setFocus)
+        find.triggered.connect(self.record_search.selectAll)
+        self.addAction(find)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([240, 760])
         self.setCentralWidget(splitter)
@@ -562,6 +585,26 @@ class MainWindow(QMainWindow):
             self.zones.addItems(dns.zones())
         self.zones.currentTextChanged.connect(self.select_zone)
         self.statusBar().showMessage("Select a zone")
+
+    @staticmethod
+    def _add_with_search(splitter, widget, placeholder, handler):
+        """Add the widget to the splitter with a search field on top."""
+        search = QLineEdit()
+        search.setPlaceholderText(placeholder)
+        search.setClearButtonEnabled(True)
+        search.textChanged.connect(handler)
+        box = QWidget()
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(search)
+        layout.addWidget(widget)
+        splitter.addWidget(box)
+        return search
+
+    def filter_zones(self, text):
+        for row in range(self.zones.count()):
+            item = self.zones.item(row)
+            item.setHidden(text.strip().lower() not in item.text().lower())
 
     def show_error(self, title, text):
         box = QMessageBox(QMessageBox.Critical, title, text, QMessageBox.Ok, self)
@@ -586,6 +629,8 @@ class MainWindow(QMainWindow):
         if zone == self.zone:
             return
         if self.confirm_discard():
+            self.table.clear_records()
+            self.record_search.clear()
             self.load_zone(zone)
         else:
             # Only possible once the list is done processing the click
